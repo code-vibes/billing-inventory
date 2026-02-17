@@ -1,0 +1,604 @@
+// schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./shop_data.db"
+}
+
+// --- CUSTOMER MODULE ---
+model Customer {
+  id              Int      @id @default(autoincrement())
+  fullName        String
+  mobile          String   @unique // Primary lookup
+  secondaryMobile String?
+  
+  // Identity & KYC
+  idProofType     String   // AADHAR, PAN, DL, VOTER_ID
+  idProofNumber   String
+  address         String
+  city            String
+  pincode         String?
+  
+  // Relationship (S/o, W/o, D/o)
+  relationType    String   // SON_OF, WIFE_OF, DAUGHTER_OF, CARE_OF
+  relationName    String   // The name of the relative
+  
+  // Financial Profile
+  monthlyIncome   Float?
+  occupation      String?
+  nomineeName     String?  // Important for claims
+  nomineeRelation String?
+  
+  // Meta
+  profileImage    String?  // Path to local file
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  loans           PawnLoan[]
+  schemes         CustomerScheme[]
+  orders          Order[]
+  repairs         Repair[]
+}
+
+// --- PAWN BROKERAGE MODULE ---
+model PawnLoan {
+  id              Int      @id @default(autoincrement())
+  loanNumber      String   @unique // Human readable: "PL-2024-0001"
+  
+  customerId      Int
+  customer        Customer @relation(fields: [customerId], references: [id])
+  
+  // Dates
+  pledgeDate      DateTime @default(now())
+  maturityDate    DateTime // Usually 1 year from pledge
+  closedDate      DateTime?
+  
+  // Status
+  status          String   // ACTIVE, CLOSED, OVERDUE, AUCTIONED
+  
+  // --- OFFICIAL LEDGER (The "White" Book) ---
+  principalAmount Float    // The amount written on the receipt (e.g., 100)
+  officialRate    Float    @default(14.0) // 14% per annum
+  officialDisbursed Float  // Amount recorded as paid out (usually equals principal)
+  
+  // --- UNOFFICIAL LEDGER (The "Secret" View) ---
+  // Logic: If Advance Interest is taken -> Principal=100, UnofficialDisbursed=97
+  internalRate    Float    // e.g., 2.0 or 3.0 (Monthly %)
+  unofficialDisbursed Float // Actual cash handed to customer (Real Cash Out)
+  isAdvanceInterest Boolean @default(false)
+  
+  // --- SETTLEMENT DATA ---
+  officialSettledAmount   Float? // Amount recorded in white book at closing
+  unofficialSettledAmount Float? // Actual cash collected at closing
+  settlementNote  String?
+  
+  // --- AUDIT & LOGISTICS ---
+  storageLocation String?  // e.g., "Safe 1, Box B"
+  createdBy       String?  // Staff Name/ID
+  
+  // --- RENEWAL LINKING ---
+  // When renewing, we close the old loan and create a new one linked here
+  parentLoanId    Int?     
+  parentLoan      PawnLoan? @relation("LoanHistory", fields: [parentLoanId], references: [id])
+  childLoans      PawnLoan[] @relation("LoanHistory")
+
+  items           PawnItem[]
+  transactions    LoanTransaction[]
+}
+
+model PawnItem {
+  id              Int      @id @default(autoincrement())
+  loanId          Int
+  loan            PawnLoan @relation(fields: [loanId], references: [id])
+  
+  metalType       String   @default("GOLD") // GOLD, SILVER, PLATINUM
+  itemName        String   // Ring, Chain, Bangle
+  description     String?  // Design details
+  
+  // Weights (Critical for Valuation)
+  grossWeight     Float    // Total weight on scale
+  netWeight       Float    // Weight after deducting stones/impurities
+  stoneWeight     Float?   // Estimated stone weight
+  
+  purity          String   // 22K, 18K, 916
+  quantity        Int      @default(1)
+  
+  // Valuation
+  marketValuation Float    // Value of item at time of pledge
+  
+  // Condition
+  condition       String?  // "Good", "Damaged", "Stone Missing"
+  photos          String?  // JSON string of file paths ["img1.jpg", "img2.jpg"]
+}
+
+// Tracks part-payments or interest payments
+model LoanTransaction {
+  id              Int      @id @default(autoincrement())
+  loanId          Int
+  loan            PawnLoan @relation(fields: [loanId], references: [id])
+  
+  date            DateTime @default(now())
+  type            String   // INTEREST_PAYMENT, PRINCIPAL_PART_PAYMENT, SETTLEMENT
+  
+  // Track both flows for every transaction (e.g., Interest might be 0 officially but 300 unofficially)
+  officialAmount  Float    @default(0)
+  unofficialAmount Float   @default(0)
+  paymentMode     String   @default("CASH") // CASH, UPI, CARD, CHEQUE, NEFT
+  note            String?
+}
+
+// --- INVENTORY CONFIGURATION ---
+
+model MetalGroup {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique // Gold, Silver, Platinum
+  baseRateTaxInclusive Boolean @default(true) // If true, divide by 1.03 (based on tax settings)
+  taxRate     Float    @default(3.0) // Used to reverse calculate base rate
+  purities    Purity[]
+  items       InventoryItem[]
+  boxes       InventoryBox[]
+  dailyRates  DailyRate[]
+  dayCloseStocks DayCloseStock[]
+}
+
+model Purity {
+  id          Int      @id @default(autoincrement())
+  name        String   // 22K, 18K
+  percentage  Float    // 91.6, 75.0
+  customCalculationFactor Float? // If set (e.g. 0.925), use this instead of percentage/100
+  metalGroupId Int
+  metalGroup  MetalGroup @relation(fields: [metalGroupId], references: [id])
+  items       InventoryItem[]
+  boxes       InventoryBox[]
+  rules       MakingChargeRule[]
+  dailyPurityRates DailyPurityRate[]
+}
+
+model ProductCategory {
+  id          Int      @id @default(autoincrement())
+  name        String   // Chain, Ring, Bangle
+  designs     Design[]
+  items       InventoryItem[]
+}
+
+model Design {
+  id          Int      @id @default(autoincrement())
+  name        String   // Flat Delhi, Bombay Fancy
+  categoryId  Int
+  category    ProductCategory @relation(fields: [categoryId], references: [id])
+  items       InventoryItem[]
+  rules       MakingChargeRule[]
+}
+
+model StorageLocation {
+  id          Int      @id @default(autoincrement())
+  name        String   // Safe A, Display Counter 1
+  description String?
+  items       InventoryItem[]
+  boxes       InventoryBox[]
+}
+
+model Supplier {
+  id          Int      @id @default(autoincrement())
+  name        String
+  contact     String?
+  items       InventoryItem[]
+  rules       MakingChargeRule[]
+}
+
+// --- PRICING RULES ENGINE ---
+model MakingChargeRule {
+  id          Int      @id @default(autoincrement())
+  name        String?  // Optional rule name
+  
+  // Criteria (Nullable means "Any")
+  designId    Int?
+  design      Design?  @relation(fields: [designId], references: [id])
+  purityId    Int?
+  purity      Purity?  @relation(fields: [purityId], references: [id])
+  supplierId  Int?
+  supplier    Supplier? @relation(fields: [supplierId], references: [id])
+  
+  minWeight   Float    @default(0)
+  maxWeight   Float    @default(99999)
+  
+  // Outcome
+  type        String   // PERCENTAGE, PER_GRAM, FIXED, PIECE_RATE
+  value       Float    // The numeric value (e.g., 18.5 for 18.5%)
+  
+  isActive    Boolean  @default(true)
+}
+
+// --- INVENTORY STOCK ---
+
+// 1. Untagged Stock (Boxes/Packets)
+model InventoryBox {
+  id          Int      @id @default(autoincrement())
+  name        String   // "Fancy Tops Box 1"
+  
+  metalGroupId Int
+  metalGroup  MetalGroup @relation(fields: [metalGroupId], references: [id])
+  
+  purityId    Int?     // Often boxes have mixed purity, but usually sorted by purity
+  purity      Purity?  @relation(fields: [purityId], references: [id])
+  
+  locationId  Int?
+  location    StorageLocation? @relation(fields: [locationId], references: [id])
+  
+  currentWeight Float  // The tracked weight
+  
+  lastVerifiedAt DateTime?
+  lastVerifiedBy String? // User ID/Name
+  
+  auditLogs   BoxAuditLog[]
+  itemsDerived InventoryItem[] // Items created from this box
+}
+
+model BoxAuditLog {
+  id          Int      @id @default(autoincrement())
+  boxId       Int
+  box         InventoryBox @relation(fields: [boxId], references: [id])
+  
+  date        DateTime @default(now())
+  oldWeight   Float
+  newWeight   Float
+  difference  Float
+  reason      String?  // "Daily Audit", "Item Tagging Deduction"
+  userId      String?
+}
+
+// 2. Tagged Stock (Individual Items)
+model InventoryItem {
+  id          Int      @id @default(autoincrement())
+  
+  // Identification
+  barcode     String   @unique // Internal System ID
+  rfidTag     String?  @unique
+  huid        String?  @unique // Government Hallmark ID
+  
+  // Classification
+  metalGroupId Int
+  metalGroup  MetalGroup @relation(fields: [metalGroupId], references: [id])
+  
+  purityId    Int
+  purity      Purity   @relation(fields: [purityId], references: [id])
+  
+  categoryId  Int
+  category    ProductCategory @relation(fields: [categoryId], references: [id])
+  
+  designId    Int?
+  design      Design?  @relation(fields: [designId], references: [id])
+  
+  supplierId  Int?
+  supplier    Supplier? @relation(fields: [supplierId], references: [id])
+  
+  // Weights
+  grossWeight Float
+  stoneWeight Float    @default(0)
+  netWeight   Float    // Gross - Stone
+  
+  // Costs & Pricing
+  makingChargeType String // PERCENTAGE, PER_GRAM, FIXED
+  makingChargeValue Float
+  
+  vaPercentage    Float? // Value Addition / Wastage
+  stoneValue      Float  @default(0)
+  
+  // The "Coded Purity" / Cost Percentage (e.g., 97% = 91.6 Gold + 5.4 MC)
+  // This is stored as a float (97.0), UI converts to secret code (e.g., "AC")
+  totalCostPercentage Float? 
+  
+  // Logistics
+  locationId  Int?
+  location    StorageLocation? @relation(fields: [locationId], references: [id])
+  
+  // Lineage (If from a box)
+  sourceBoxId Int?
+  sourceBox   InventoryBox? @relation(fields: [sourceBoxId], references: [id])
+  
+  // Status
+  status      String   @default("IN_STOCK") // IN_STOCK, SOLD, RESERVED, MEMO
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// --- SCHEMES (SAVINGS) MODULE ---
+
+model Scheme {
+  id          Int      @id @default(autoincrement())
+  name        String   // "Dhanvarsha 11", "Gold Booking"
+  type        String   // FIXED_PLAN, GOLD_BOOKING, SIMPLE_SAVINGS
+  
+  // Rules for Fixed Plan
+  durationMonths Int?  // e.g., 11
+  bonusMonthRatio Float? // e.g., 0.8 (80% of one month installment)
+  
+  minAmount   Float?   // e.g., 1000
+  maxAmount   Float?   // e.g., 10000
+  
+  isActive    Boolean  @default(true)
+  accounts    CustomerScheme[]
+}
+
+model CustomerScheme {
+  id          Int      @id @default(autoincrement())
+  customerId  Int
+  customer    Customer @relation(fields: [customerId], references: [id])
+  schemeId    Int
+  scheme      Scheme   @relation(fields: [schemeId], references: [id])
+  
+  // Agreement
+  installmentAmount Float? // For Fixed Plan (e.g., 1000)
+  startDate       DateTime @default(now())
+  maturityDate    DateTime?
+  
+  // Status
+  status          String   @default("ACTIVE") // ACTIVE, MATURED, CLOSED, REDEEMED
+  
+  // Ledger
+  totalAmountPaid Float    @default(0)
+  totalWeightAccumulated Float @default(0) // For Gold Booking
+  
+  payments        SchemePayment[]
+}
+
+model SchemePayment {
+  id              Int      @id @default(autoincrement())
+  customerSchemeId Int
+  customerScheme  CustomerScheme @relation(fields: [customerSchemeId], references: [id])
+  
+  date            DateTime @default(now())
+  amountPaid      Float
+  paymentMode     String   // CASH, UPI, CARD, CHEQUE, NEFT
+  
+  // For Gold Booking
+  goldRate        Float?   // Rate on payment day
+  weightPurchased Float?   // amount / rate
+}
+
+// --- ORDERS & REPAIRS ---
+
+model Order {
+  id              Int      @id @default(autoincrement())
+  customerId      Int
+  customer        Customer @relation(fields: [customerId], references: [id])
+  
+  orderDate       DateTime @default(now())
+  dueDate         DateTime? // Promised Date (for Reminders)
+  deliveryDate    DateTime?
+  
+  itemType        String   // Ring, Chain
+  description     String?  // "Design #123 with Ruby"
+  targetWeight    Float?
+  
+  status          String   @default("PENDING") // PENDING, IN_PROGRESS, READY, DELIVERED, CANCELLED
+  
+  advanceAmount   Float    @default(0)
+  paymentMode     String?  // Mode for advance
+}
+
+model Repair {
+  id              Int      @id @default(autoincrement())
+  customerId      Int
+  customer        Customer @relation(fields: [customerId], references: [id])
+  
+  receiveDate     DateTime @default(now())
+  dueDate         DateTime? // Promised Date (for Reminders)
+  deliveryDate    DateTime?
+  
+  itemDescription String   // "Broken Chain"
+  issueDescription String  // "Soldering required"
+  
+  grossWeight     Float    // Weight when received
+  
+  estimatedCost   Float?
+  finalCost       Float?
+  
+  status          String   @default("RECEIVED") // RECEIVED, REPAIRED, DELIVERED
+  
+  // Karigar Assignment
+  karigarId       Int?
+  karigar         Karigar? @relation(fields: [karigarId], references: [id])
+  issueDate       DateTime?
+  returnDate      DateTime?
+  karigarCost     Float?
+}
+
+// --- BILLING & TAXATION ---
+
+model TaxRate {
+  id          Int      @id @default(autoincrement())
+  name        String   // "GST Gold", "GST Silver", "GST Repair"
+  category    String   @unique // GOLD, SILVER, PLATINUM, STONE, REPAIR, LABOR
+  percentage  Float    // 3.0, 5.0, 18.0
+  isActive    Boolean  @default(true)
+}
+
+model Invoice {
+  id              Int      @id @default(autoincrement())
+  invoiceNumber   String   @unique // "INV-2024-001"
+  
+  customerId      Int?     // Optional for walk-in
+  customer        Customer? @relation(fields: [customerId], references: [id])
+  
+  date            DateTime @default(now())
+  type            String   @default("SALES") // SALES, RETURN, REPAIR_BILL
+  
+  // Financials
+  totalGrossWeight Float   @default(0)
+  totalNetWeight   Float   @default(0)
+  
+  totalGrossAmount  Float  // Sum of (Item Value + MC + Stone) before adjustments
+  
+  // Adjustments (Deducted before Tax)
+  discountAmount    Float  @default(0) // Manual discount
+  schemeRedeemedAmount Float @default(0) // Total from schemes treated as discount
+  
+  totalTaxableValue Float  // Gross - Discount - Scheme
+  totalTaxAmount    Float  // GST on Taxable Value
+  
+  finalPayable      Float  // Taxable + Tax
+  
+  // Payment
+  amountPaid        Float  @default(0)
+  paymentStatus     String @default("PENDING") // PAID, PARTIAL, PENDING
+  
+  items             InvoiceItem[]
+  schemeRedemptions InvoiceSchemeRedemption[]
+  payments          InvoicePayment[] // Split payments (Cash + Card)
+}
+
+model InvoiceItem {
+  id              Int      @id @default(autoincrement())
+  invoiceId       Int
+  invoice         Invoice  @relation(fields: [invoiceId], references: [id])
+  
+  // Link to Inventory (if applicable)
+  inventoryItemId Int?
+  inventoryItem   InventoryItem? @relation(fields: [inventoryItemId], references: [id])
+  
+  // Item Details (Snapshot)
+  description     String
+  hsnCode         String?
+  
+  metalType       String?  // GOLD, SILVER
+  purity          String?
+  
+  grossWeight     Float    @default(0)
+  netWeight       Float    @default(0)
+  stoneWeight     Float    @default(0)
+  
+  // Pricing Components
+  ratePerGram     Float    @default(0)
+  metalValue      Float    // NetWt * Rate
+  
+  makingChargeType String? // PER_GRAM, PERCENTAGE, FIXED
+  makingChargeValue Float  @default(0)
+  makingChargeAmount Float // Calculated MC amount
+  
+  stoneValue      Float    @default(0)
+  
+  // Tax
+  taxableValue    Float    // Metal + MC + Stone
+  taxRate         Float    // 3.0
+  taxAmount       Float    // 3% of Taxable
+  
+  totalAmount     Float    // Taxable + Tax
+}
+
+model InvoiceSchemeRedemption {
+  id              Int      @id @default(autoincrement())
+  invoiceId       Int
+  invoice         Invoice  @relation(fields: [invoiceId], references: [id])
+  
+  customerSchemeId Int
+  customerScheme  CustomerScheme @relation(fields: [customerSchemeId], references: [id])
+  
+  redeemedAmount  Float    // The value deducted from bill
+  bonusAmount     Float    @default(0) // If applicable
+}
+
+model InvoicePayment {
+  id              Int      @id @default(autoincrement())
+  invoiceId       Int
+  invoice         Invoice  @relation(fields: [invoiceId], references: [id])
+  
+  mode            String   // CASH, CARD, UPI
+  amount          Float
+  reference       String?  // Transaction ID
+  date            DateTime @default(now())
+}
+
+// --- KARIGAR (SMITH) MANAGEMENT ---
+
+model Karigar {
+  id          Int      @id @default(autoincrement())
+  name        String
+  contact     String?
+  address     String?
+  specialty   String?  // "Gold Smith", "Diamond Setter"
+  
+  repairs     Repair[]
+}
+
+// --- STOCK AUDIT ---
+
+model StockAudit {
+  id          Int      @id @default(autoincrement())
+  date        DateTime @default(now())
+  status      String   @default("IN_PROGRESS") // IN_PROGRESS, COMPLETED
+  
+  totalItemsScanned Int    @default(0)
+  totalWeightScanned Float @default(0)
+  
+  notes       String?
+}
+
+// --- DAILY OPERATIONS ---
+
+model DailyRate {
+  id          Int      @id @default(autoincrement())
+  date        DateTime @default(now())
+  metalGroupId Int
+  metalGroup  MetalGroup @relation(fields: [metalGroupId], references: [id])
+  
+  rate        Float    // The entered "Pure Rate" (e.g., 7000)
+  
+  // Snapshot of calculated rates for this day
+  purityRates DailyPurityRate[]
+}
+
+model DailyPurityRate {
+  id          Int      @id @default(autoincrement())
+  dailyRateId Int
+  dailyRate   DailyRate @relation(fields: [dailyRateId], references: [id])
+  
+  purityId    Int
+  purity      Purity   @relation(fields: [purityId], references: [id])
+  
+  finalRate   Float    // The calculated rate used for billing
+}
+
+model DayClose {
+  id              Int      @id @default(autoincrement())
+  date            DateTime @default(now())
+  
+  // Cash Reconciliation
+  openingCash     Float
+  systemCash      Float    // Calculated from transactions
+  physicalCash    Float    // Counted by user
+  cashDifference  Float
+  
+  // Stock Reconciliation (Snapshot)
+  stockSnapshots  DayCloseStock[]
+  
+  status          String   @default("OPEN") // OPEN, CLOSED
+  closedBy        String?
+  notes           String?
+}
+
+model DayCloseStock {
+  id          Int      @id @default(autoincrement())
+  dayCloseId  Int
+  dayClose    DayClose @relation(fields: [dayCloseId], references: [id])
+  
+  metalGroupId Int
+  metalGroup   MetalGroup @relation(fields: [metalGroupId], references: [id])
+  
+  systemWeight Float
+  physicalWeight Float? // Optional if they don't weigh everything daily
+  difference   Float?
+}
+
+model FinancialYear {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique // "FY-2024-25"
+  startDate   DateTime
+  endDate     DateTime
+  isActive    Boolean  @default(true)
+  isClosed    Boolean  @default(false)
+}
